@@ -1,0 +1,91 @@
+{
+  "name": "nimbus-weather-model-api",
+  "version": "v1",
+  "description": "Machine-readable manifest describing API endpoints, schemas and auth for agent integration.",
+  "base_url": "http://localhost:8000/v1",
+  "auth": {
+    "type": "api_key",
+    "in": "header",
+    "name": "x-api-key"
+  },
+  "endpoints": [
+    {
+      "operationId": "getForecastPoint",
+      "method": "GET",
+      "path": "/forecast/point",
+      "description": "Return interpolated forecast variables for a single point",
+      "params": ["lat","lon","model","cycle","f_hour","units"],
+      "response_schema": "#/components/schemas/ForecastResponse"
+    },
+    {
+      "operationId": "getForecastSummary",
+      "method": "GET",
+      "path": "/forecast/summary/{lat}/{lon}",
+      "params": ["lat","lon","units"],
+      "response_schema": "#/components/schemas/SummaryResponse"
+    },
+    {
+      "operationId": "getForecastTimeSeries",
+      "method": "GET",
+      "path": "/forecast/time-series",
+      "description": "Get forecast evolution over time for trend analysis",
+      "params": ["lat","lon","model","cycle","start_hour","end_hour","interval","units"]
+    },
+    {
+      "operationId": "postForecastBatch",
+      "method": "POST",
+      "path": "/forecast/batch",
+      "description": "Get forecasts for multiple locations (1-50) in one request",
+      "params": ["locations","model","f_hour"]
+    },
+    {
+      "operationId": "getScanSynopticPatterns",
+      "method": "GET",
+      "path": "/scan/synoptic-patterns",
+      "description": "Comprehensive CONUS weather scan - finds interesting weather automatically",
+      "params": ["model","cycle","f_hour"]
+    },
+    {
+      "operationId": "getAnalyseSevereWeather",
+      "method": "GET",
+      "path": "/analysis/severe-wx",
+      "description": "Severe weather parameters (STP, SCP, EHI, shear, storm motion)",
+      "params": ["lat","lon","model","cycle","f_hour"]
+    },
+    {
+      "operationId": "getAnalyseHodograph",
+      "method": "GET",
+      "path": "/analysis/hodograph",
+      "description": "Wind profile hodograph with storm motion vectors",
+      "params": ["lat","lon","model","cycle","f_hour"]
+    },
+    {
+      "operationId": "getAnalyseSounding",
+      "method": "GET",
+      "path": "/analysis/sounding",
+      "description": "Full atmospheric sounding with stability indices",
+      "params": ["lat","lon","model","cycle","f_hour"]
+    },
+    {
+      "operationId": "getAnalyseFireWeather",
+      "method": "GET",
+      "path": "/analysis/fire-wx",
+      "description": "Fire weather analysis with Haines Index and red flag criteria",
+      "params": ["lat","lon","model","cycle","f_hour"]
+    },
+    {
+      "operationId": "getEnsembleStats",
+      "method": "GET",
+      "path": "/ensemble/stats",
+      "description": "GEFS ensemble statistics for uncertainty quantification",
+      "params": ["lat","lon","cycle","f_hour"]
+    },
+    {
+      "operationId": "getAgentManifest",
+      "method": "GET",
+      "path": "/agent-manifest",
+      "description": "Returns the machine manifest for agents"
+    }
+  ],
+  "openapi": "docs/openapi.yaml"
+}

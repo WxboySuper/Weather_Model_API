@@ -1,0 +1,947 @@
+openapi: "3.0.3"
+info:
+  title: Nimbus Weather Model API
+  version: "v1"
+  description: |
+    **Nimbus Weather Model API** - Agent-first, machine-readable weather model data access
+    
+    This API provides programmatic access to high-resolution numerical weather prediction models
+    (HRRR, RAP, GFS, NAM, GEFS) with a focus on:
+    - Efficient byte-range GRIB2 data access via IDX files
+    - Multi-model forecast synthesis (near/short/long term)
+    - Meteorological analysis (soundings, precip type, model comparison)
+    - Synoptic pattern detection (ridges, troughs, jets)
+    - Real-time ingestion status monitoring
+    
+    **For Agents:**
+    - Discover capabilities via `/agent-manifest` endpoint
+    - All responses include `grounding` metadata for provenance tracking
+    - Errors follow RFC 7807 problem details format
+    
+    **Data Sources:** NOAA NOMADS, AWS Public Datasets
+    
+  contact:
+    name: Nimbus API Support
+    url: https://github.com/your-org/nimbus-api
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+
+servers:
+  - url: http://localhost:8000/v1
+    description: Local development server
+  - url: https://api.nimbus.example.com/v1
+    description: Production server
+
+tags:
+  - name: Forecast
+    description: Point and summary forecast endpoints
+  - name: System
+    description: Health, status, and metrics
+  - name: Scan
+    description: Large-area analysis and anomaly detection
+  - name: Analysis
+    description: Meteorological analysis tools
+  - name: Data
+    description: Raw GRIB2 data access
+  - name: Metadata
+    description: Variable catalogs and documentation
+
+paths:
+paths:
+  /forecast/point:
+    get:
+      tags: [Forecast]
+      summary: Get interpolated forecast values for a point
+      description: |
+        Returns compact forecast data for a specific lat/lon point from GRIB2 model data.
+        Automatically selects optimal model based on forecast hour if not specified:
+        - **RAP**: < 1 hour (current conditions)
+        - **HRRR**: 1-18 hours (short-range)
+        - **GFS**: 18+ hours (long-range)
+        
+        Response includes full grounding metadata for provenance tracking.
+      operationId: getForecastPoint
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          description: Latitude (decimal degrees, -90 to 90)
+          schema:
+            type: number
+            format: double
+            minimum: -90
+            maximum: 90
+          example: 40.7128
+        - name: lon
+          in: query
+          required: true
+          description: Longitude (decimal degrees, -180 to 180)
+          schema:
+            type: number
+            format: double
+            minimum: -180
+            maximum: 180
+          example: -74.0060
+        - name: model
+          in: query
+          required: false
+          description: Weather model (HRRR, RAP, GFS, NAM). Auto-selected if omitted.
+          schema:
+            type: string
+            enum: [HRRR, RAP, GFS, NAM, GEFS]
+          example: HRRR
+        - name: cycle
+          in: query
+          required: false
+          description: Model cycle (e.g., "12Z"). Defaults to most recent cycle.
+          schema:
+            type: string
+            pattern: '^\d{2}Z$'
+          example: "12Z"
+        - name: f_hour
+          in: query
+          required: false
+          description: Forecast hour (0 = analysis). Defaults to 0.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 384
+          example: 6
+        - name: units
+          in: query
+          required: false
+          description: Unit system (imperial or metric)
+          schema:
+            type: string
+            enum: [imperial, metric]
+            default: imperial
+          example: imperial
+      responses:
+        "200":
+          description: Successful forecast retrieval
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForecastResponse'
+              example:
+                api_version: "v1"
+                val:
+                  t2m: 72.5
+                  dw2m: 58.3
+                  wspd: 12.4
+                  wdir: 210
+                  gust: 18.2
+                  mslp: 1013.25
+                  cape: 850
+                grounding:
+                  model: "HRRR"
+                  cycle: "12Z"
+                  f_hour: 6
+                  valid_time_utc: "2026-02-10T18:00:00Z"
+                  data_source: "synthetic"
+                  grib_url: "https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod/hrrr.20260210/conus/hrrr.t12z.wrfsfcf06.grib2"
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "500":
+          $ref: '#/components/responses/InternalError'
+
+  /forecast/summary/{lat}/{lon}:
+    get:
+      tags: [Forecast]
+      summary: Multi-model forecast summary (near/short/long)
+      description: |
+        Returns a comprehensive forecast summary using multiple models for different time horizons:
+        - **near** (RAP @ 0h): Current conditions
+        - **short** (HRRR @ 6h): Short-range forecast
+        - **long** (GFS @ 48h): Extended forecast
+        
+        Ideal for agents needing quick situational awareness across all timeframes.
+      operationId: getForecastSummary
+      parameters:
+        - name: lat
+          in: path
+          required: true
+          description: Latitude (decimal degrees)
+          schema:
+            type: number
+            format: double
+          example: 40.7128
+        - name: lon
+          in: path
+          required: true
+          description: Longitude (decimal degrees)
+          schema:
+            type: number
+            format: double
+          example: -74.0060
+        - name: units
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [imperial, metric]
+            default: imperial
+      responses:
+        "200":
+          description: Multi-model summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SummaryResponse'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+
+  /system/status:
+    get:
+      tags: [System]
+      summary: Model ingestion and data availability status
+      description: |
+        Returns real-time status of model data ingestion including:
+        - Last completed cycle for each model
+        - Expected data availability times (based on NCEP observations)
+        - Data latency from cycle time to availability
+        - Next cycle estimation
+        
+        **Observed Latencies:**
+        - RAP: 25-30 minutes
+        - HRRR: 45-50 minutes
+        - NAM: ~1.5 hours
+        - GFS: ~3.5 hours
+        - GEFS: ~4.5 hours
+      operationId: getSystemStatus
+      responses:
+        "200":
+          description: System status with all models
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ok, degraded, error]
+                  models:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        frequency:
+                          type: string
+                        last_cycle:
+                          type: string
+                        data_latency_mins:
+                          type: integer
+                        next_data_available:
+                          type: string
+                          format: date-time
+                        ingestion_status:
+                          type: string
+                        notes:
+                          type: string
+                  server_time_utc:
+                    type: string
+                    format: date-time
+
+  /system/health:
+    get:
+      tags: [System]
+      summary: Service health check
+      description: Returns health status of key service components
+      operationId: getSystemHealth
+      responses:
+        "200":
+          description: Health status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [db, fetcher, queue]
+                properties:
+                  db:
+                    type: boolean
+                    description: Database connectivity
+                  fetcher:
+                    type: boolean
+                    description: GRIB2 fetcher service health
+                  queue:
+                    type: boolean
+                    description: Job queue availability
+
+  /system/metrics:
+    get:
+      tags: [System]
+      summary: Prometheus-compatible metrics
+      description: |
+        Returns service metrics in Prometheus text format:
+        - Total API requests
+        - Uptime in seconds
+        - Queued jobs count
+      operationId: getSystemMetrics
+      responses:
+        "200":
+          description: Prometheus metrics text
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP nwm_api_requests_total Total API requests
+                # TYPE nwm_api_requests_total counter
+                nwm_api_requests_total 1234
+                
+                # HELP nwm_api_uptime_seconds API uptime in seconds
+                # TYPE nwm_api_uptime_seconds gauge
+                nwm_api_uptime_seconds 3600.50
+
+  /openapi.yaml:
+    get:
+      tags: [Metadata]
+      summary: OpenAPI specification (YAML)
+      description: Returns the canonical OpenAPI 3.0.3 specification for this API
+      operationId: getOpenApiYaml
+      responses:
+        "200":
+          description: OpenAPI YAML document
+          content:
+            application/x-yaml:
+              schema:
+                type: string
+
+  /agent-manifest:
+    get:
+      tags: [Metadata]
+      summary: Agent discovery manifest
+      description: |
+        Returns machine-readable manifest for agent discovery:
+        - Base URL
+        - Authentication requirements
+        - Available endpoints with operationIds
+        - Capability summary
+      operationId: getAgentManifest
+      responses:
+        "200":
+          description: Agent manifest JSON
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  base_url:
+                    type: string
+                  auth:
+                    type: object
+                  endpoints:
+                    type: array
+                    items:
+                      type: object
+
+  /scan/anomalies:
+    post:
+      tags: [Scan]
+      summary: Enqueue anomaly detection job
+      description: |
+        Submits an asynchronous job to scan large areas for anomalies.
+        Returns job ID and status URL for polling.
+      operationId: postScanAnomalies
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                region:
+                  type: object
+                  properties:
+                    lat_min:
+                      type: number
+                    lat_max:
+                      type: number
+                    lon_min:
+                      type: number
+                    lon_max:
+                      type: number
+                model:
+                  type: string
+                cycle:
+                  type: string
+                threshold:
+                  type: number
+      responses:
+        "202":
+          description: Job accepted and queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+
+  /scan/jobs/{job_id}:
+    get:
+      tags: [Scan]
+      summary: Get async job status
+      description: |
+        Returns status of a previously submitted scan job:
+        - queued: Job is waiting
+        - running: Job is processing (includes progress_pct)
+        - finished: Job complete, result_url available
+        - failed: Job failed with error details
+      operationId: getScanJob
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: UUID of the job
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Job status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [queued, running, finished, failed]
+                  submitted_at:
+                    type: string
+                    format: date-time
+                  progress_pct:
+                    type: integer
+                  result_url:
+                    type: string
+                    format: uri
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /scan/synoptic-patterns:
+    get:
+      tags: [Scan]
+      summary: Detect synoptic-scale features
+      description: |
+        Analyzes GRIB2 geopotential height and wind fields to identify:
+        - Ridges and troughs (500mb)
+        - Jet streaks (250mb)
+        - Vorticity maxima
+        
+        Returns features with centroids, intensity, and spatial extent.
+      operationId: getSynopticPatterns
+      parameters:
+        - name: model
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [GFS, NAM, GEFS]
+            default: GFS
+        - name: cycle
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^\d{2}Z$'
+      responses:
+        "200":
+          description: Detected synoptic features
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  features:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SynopticFeature'
+                  count:
+                    type: integer
+
+  /analysis/compare:
+    get:
+      tags: [Analysis]
+      summary: Compare two model runs
+      description: |
+        Computes agreement metrics and identifies areas of disagreement between:
+        - Different models (model_diff): e.g., HRRR vs RAP
+        - Different cycles (cycle_diff): e.g., 12Z vs 18Z GFS
+        
+        Returns agreement percentage, max differences, and sample points.
+      operationId: getAnalysisCompare
+      parameters:
+        - name: mode
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [model_diff, cycle_diff]
+        - name: left_model
+          in: query
+          schema:
+            type: string
+        - name: left_cycle
+          in: query
+          schema:
+            type: string
+        - name: right_model
+          in: query
+          schema:
+            type: string
+        - name: right_cycle
+          in: query
+          schema:
+            type: string
+        - name: lat_min
+          in: query
+          schema:
+            type: number
+            default: 25.0
+        - name: lat_max
+          in: query
+          schema:
+            type: number
+            default: 50.0
+        - name: lon_min
+          in: query
+          schema:
+            type: number
+            default: -125.0
+        - name: lon_max
+          in: query
+          schema:
+            type: number
+            default: -65.0
+      responses:
+        "200":
+          description: Comparison metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode:
+                    type: string
+                  left_model:
+                    type: string
+                  right_model:
+                    type: string
+                  diff_summary:
+                    type: object
+                    properties:
+                      agreement_pct:
+                        type: number
+                      max_diff_degF:
+                        type: number
+                      mean_diff_degF:
+                        type: number
+                  samples:
+                    type: array
+                    items:
+                      type: object
+                  grounding:
+                    type: object
+
+  /analysis/sounding:
+    get:
+      tags: [Analysis]
+      summary: Vertical atmospheric profile (sounding)
+      description: |
+        Computes a complete vertical sounding from GRIB2 pressure level data:
+        - Temperature, dewpoint, wind at standard levels (1000-200mb)
+        - Stability indices (CAPE, CIN, LCL, LFC)
+        - Ideal for convective forecasting and aviation
+      operationId: getSounding
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema:
+            type: number
+        - name: lon
+          in: query
+          required: true
+          schema:
+            type: number
+        - name: model
+          in: query
+          schema:
+            type: string
+            default: RAP
+        - name: cycle
+          in: query
+          schema:
+            type: string
+        - name: f_hour
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Sounding profile with indices
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SoundingResponse'
+
+  /analysis/precip-type:
+    get:
+      tags: [Analysis]
+      summary: Determine precipitation type
+      description: |
+        Determines precipitation type using meteorological decision rules:
+        - 1000-500mb thickness (decameters)
+        - Surface wet-bulb temperature
+        - Returns: Rain, Snow, Sleet, Freezing Rain, or Mixed
+        
+        Includes confidence percentage and reasoning.
+      operationId: getPrecipType
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema:
+            type: number
+        - name: lon
+          in: query
+          required: true
+          schema:
+            type: number
+        - name: model
+          in: query
+          schema:
+            type: string
+            default: HRRR
+        - name: cycle
+          in: query
+          schema:
+            type: string
+        - name: f_hour
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Precipitation type determination
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrecipTypeResponse'
+
+  /data/grib:
+    get:
+      tags: [Data]
+      summary: Get GRIB2 file URLs with byte-range support
+      description: |
+        Returns NOMADS and AWS URLs for GRIB2 data with IDX file support.
+        Clients can use HTTP Range headers with the IDX file to efficiently
+        fetch only needed variables without downloading entire GRIB2 files.
+        
+        **Byte-Range Workflow:**
+        1. Fetch .idx file to find variable byte offsets
+        2. Use HTTP Range header to fetch specific bytes
+        3. Parse GRIB2 section with cfgrib/xarray
+      operationId: getGribData
+      parameters:
+        - name: model
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [HRRR, RAP, GFS, NAM]
+        - name: cycle
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^\d{2}Z$'
+        - name: f_hour
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+        - name: var
+          in: query
+          required: false
+          description: Specific variable to fetch (e.g., TMP, DPT, UGRD)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: GRIB2 access URLs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grib_url:
+                    type: string
+                    format: uri
+                  idx_url:
+                    type: string
+                    format: uri
+                  byte_range_supported:
+                    type: boolean
+                  variable:
+                    type: string
+                  aws_mirror:
+                    type: string
+                    format: uri
+                  usage_example:
+                    type: string
+
+  /metadata/variables:
+    get:
+      tags: [Metadata]
+      summary: List available variables and metadata
+      description: |
+        Returns comprehensive catalog of available weather variables:
+        - Variable short names (t2m, dw2m, wspd, etc.)
+        - Units (degF, kts, mb, J/kg, etc.)
+        - Long descriptions
+        - GRIB2 parameter names
+      operationId: getVariables
+      responses:
+        "200":
+          description: Variable catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariablesCatalog'
+              example:
+                variables:
+                  t2m:
+                    units: "degF"
+                    desc: "2 m temperature"
+                    grib_name: "TMP:2 m above ground"
+                  dw2m:
+                    units: "degF"
+                    desc: "2 m dew point"
+                    grib_name: "DPT:2 m above ground"
+
+components:
+  schemas:
+    ForecastResponse:
+      type: object
+      properties:
+        api_version:
+          type: string
+        val:
+          type: object
+          description: Compact variable map (t2m, dw2m, wspd, ...)
+        grounding:
+          type: object
+          properties:
+            model:
+              type: string
+            cycle:
+              type: string
+            f_hour:
+              type: integer
+            valid_time_utc:
+              type: string
+
+    SummaryBucket:
+      type: object
+      properties:
+        val:
+          type: object
+        grounding:
+          $ref: '#/components/schemas/ForecastResponse'
+
+    SummaryResponse:
+      type: object
+      properties:
+        api_version:
+          type: string
+        generated_at_utc:
+          type: string
+        near:
+          $ref: '#/components/schemas/ForecastResponse'
+        short:
+          $ref: '#/components/schemas/ForecastResponse'
+        long:
+          $ref: '#/components/schemas/ForecastResponse'
+
+    Grounding:
+      type: object
+      properties:
+        model:
+          type: string
+        cycle:
+          type: string
+        f_hour:
+          type: integer
+        valid_time_utc:
+          type: string
+
+    JobResponse:
+      type: object
+      properties:
+        job_id:
+          type: string
+        status:
+          type: string
+        status_url:
+          type: string
+
+    SynopticFeature:
+      type: object
+      properties:
+        type:
+          type: string
+        centroid:
+          type: array
+          items:
+            type: number
+        intensity:
+          type: number
+        grounding:
+          $ref: '#/components/schemas/Grounding'
+
+    ScanResults:
+      type: object
+      properties:
+        features:
+          type: array
+          items:
+            $ref: '#/components/schemas/SynopticFeature'
+
+    SoundingResponse:
+      type: object
+      description: Complete vertical atmospheric profile with stability indices
+      required: [sounding, cape, cin, lcl_mb]
+      properties:
+        sounding:
+          type: object
+          properties:
+            levels:
+              type: array
+              description: "Array of [pressure_mb, temp_c, dewpoint_c, 'wind_kts@dir']"
+              items:
+                type: array
+                minItems: 4
+                maxItems: 4
+                items:
+                  oneOf:
+                    - type: number
+                    - type: string
+        cape:
+          type: integer
+          description: "Convective Available Potential Energy (J/kg)"
+        cin:
+          type: integer
+          description: "Convective Inhibition (J/kg, negative)"
+        lcl_mb:
+          type: integer
+          description: "Lifted Condensation Level (millibars)"
+        lfc_mb:
+          type: integer
+          nullable: true
+          description: "Level of Free Convection (millibars)"
+        grounding:
+          $ref: '#/components/schemas/Grounding'
+
+    PrecipTypeResponse:
+      type: object
+      description: Precipitation type determination with reasoning
+      required: [type, confidence_pct, reasoning]
+      properties:
+        type:
+          type: string
+          enum: [Rain, Snow, Sleet, "Freezing Rain", Mixed]
+        confidence_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        reasoning:
+          type: object
+          properties:
+            thickness_dam:
+              type: integer
+              description: "1000-500mb thickness in decameters"
+            surface_wetbulb_f:
+              type: number
+              description: "Surface wet-bulb temperature (°F)"
+            decision_rule:
+              type: string
+        grounding:
+          $ref: '#/components/schemas/Grounding'
+
+    VariablesCatalog:
+      type: object
+      description: Complete catalog of available weather variables
+      properties:
+        variables:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              units:
+                type: string
+                description: "Unit of measurement"
+              desc:
+                type: string
+                description: "Human-readable description"
+              grib_name:
+                type: string
+                description: "GRIB2 parameter name for IDX lookup"
+
+    ErrorResponse:
+      type: object
+      description: RFC 7807 problem details
+      required: [code, error]
+      properties:
+        code:
+          type: integer
+          description: HTTP status code
+        error:
+          type: string
+          description: Error message
+        details:
+          type: object
+          description: Additional context
+          additionalProperties: true
+
+  responses:
+    BadRequest:
+      description: Invalid request parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 400
+            error: "Invalid latitude: must be between -90 and 90"
+            details:
+              parameter: "lat"
+              value: 95.0
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 404
+            error: "job not found"
+            details:
+              job_id: "123e4567-e89b-12d3-a456-426614174000"
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 500
+            error: "Failed to fetch GRIB2 data"
+            details:
+              grib_url: "https://nomads.ncep.noaa.gov/..."
+              http_status: 503
